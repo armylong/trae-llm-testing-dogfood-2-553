@@ -70,4 +70,12 @@ func RegisterCmd() {
 	uvRecalcCmd.Flags().Int64("tenant-id", 0, "门店ID（可选，不指定则扫描全部门店）")
 	RootCmd.AddCommand(uvRecalcCmd)
 
+	// ==================================================
+	redisGetDataCmd := &cobra.Command{
+		Use:   "GetRedisData [cache_key]", // 替换Name→Use
+		Short: "从Redis缓存中读取数据",
+		Run:   cmd.GetRedisData,
+	}
+	RootCmd.AddCommand(redisGetDataCmd)
+
 }
