@@ -82,12 +82,19 @@ func RegisterCmd() {
 	todoCmd := &cobra.Command{
 		Use:   "todo [task_type]", // 替换Name→Use
 		Short: "任务管理",
-		Run:   cmd.TodoHandler,
+		Long: `任务管理命令，支持以下操作：
+  create   - 创建任务（需要title、desc、sort、expire_at）
+  get      - 获取任务详情（需要task_id）
+  sort     - 更新任务排序（需要task_id、sort）
+  complete - 标记任务完成（需要task_id）
+  expire   - 检测并标记过期任务（无需参数）`,
+		Run: cmd.TodoHandler,
 	}
-	todoCmd.Flags().Int64P("task_id", "", 0, "任务ID（可选）")
-	todoCmd.Flags().StringP("title", "", "", "任务标题（必填）")
-	todoCmd.Flags().StringP("desc", "", "", "任务描述（必填）")
-	todoCmd.Flags().Int64P("sort", "", 0, "任务排序（可选）")
+	todoCmd.Flags().Int64P("task_id", "", 0, "任务ID（get、sort、complete时必填）")
+	todoCmd.Flags().StringP("title", "", "", "任务标题（create时必填）")
+	todoCmd.Flags().StringP("desc", "", "", "任务描述（create时必填）")
+	todoCmd.Flags().Int64P("sort", "", 0, "任务排序（create、sort时使用，数字越大越靠前）")
+	todoCmd.Flags().StringP("expire_at", "", "", "过期时间（create时使用，格式：2006-01-02 15:04:05）")
 	RootCmd.AddCommand(todoCmd)
 
 }
