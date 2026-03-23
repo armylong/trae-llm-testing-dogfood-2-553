@@ -84,10 +84,11 @@ func RegisterCmd() {
 		Short: "任务管理",
 		Run:   cmd.TodoHandler,
 	}
-	todoCmd.Flags().Int64P("task_id", "", 0, "任务ID（可选）")
-	todoCmd.Flags().StringP("title", "", "", "任务标题（必填）")
-	todoCmd.Flags().StringP("desc", "", "", "任务描述（必填）")
-	todoCmd.Flags().Int64P("sort", "", 0, "任务排序（可选）")
+	todoCmd.Flags().Int64P("task_id", "", 0, "任务ID")
+	todoCmd.Flags().StringP("title", "", "", "任务标题")
+	todoCmd.Flags().StringP("desc", "", "", "任务描述")
+	todoCmd.Flags().Int64P("sort", "", 0, "任务排序（数字越大越靠前）")
+	todoCmd.Flags().StringP("expire_at", "", "", "过期时间（格式：2006-01-02 15:04:05）")
 	RootCmd.AddCommand(todoCmd)
 
 }
