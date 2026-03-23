@@ -78,4 +78,16 @@ func RegisterCmd() {
 	}
 	RootCmd.AddCommand(redisGetDataCmd)
 
+	// ==================================================
+	todoCmd := &cobra.Command{
+		Use:   "todo [task_type]", // 替换Name→Use
+		Short: "任务管理",
+		Run:   cmd.TodoHandler,
+	}
+	todoCmd.Flags().Int64P("task_id", "", 0, "任务ID（可选）")
+	todoCmd.Flags().StringP("title", "", "", "任务标题（必填）")
+	todoCmd.Flags().StringP("desc", "", "", "任务描述（必填）")
+	todoCmd.Flags().Int64P("sort", "", 0, "任务排序（可选）")
+	RootCmd.AddCommand(todoCmd)
+
 }

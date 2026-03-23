@@ -4,76 +4,139 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/armylong/trae-llm-testing-dogfood-2-553/internal/common/webcache"
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 )
 
-func Todo(cmd *cobra.Command, args []string) {
+func TodoHandler(cmd *cobra.Command, args []string) {
 	ctx := cmd.Context()
 
-	taskType, _ := cmd.Flags().GetString("task_type")
-	taskId, _ := cmd.Flags().GetUint64("task_id")
-	taskData, _ := cmd.Flags().GetString("task_data")
-
-	todoTask := &TodoTask{
-		TaskType: taskType,
-		TaskId:   int64(taskId),
-		TaskData: &TodoTaskData{},
+	taskType := ""
+	if len(args) > 0 {
+		taskType = args[0]
 	}
-	todoTask.TaskData, _ = json.Unmarshal([]byte(taskData), todoTask.TaskData)
+	taskId, _ := cmd.Flags().GetInt64("task_id")
+	fmt.Printf("task_id: %d\n", taskId)
+	title, _ := cmd.Flags().GetString("title")
+	desc, _ := cmd.Flags().GetString("desc")
+	sort, _ := cmd.Flags().GetInt64("sort")
+
+	if taskType == "" {
+		fmt.Printf("task_type is empty\n")
+		return
+	}
 
 	switch taskType {
+	case "get":
+		taskData, err := getTodoTask(ctx, taskId)
+		if err != nil {
+			fmt.Printf("get todo task failed: %v\n", err)
+			return
+		}
+		fmt.Printf("task_data: %v\n", taskData)
+		return
 	case "create":
-		todoTask.TaskData.Title = taskData
-	case "update":
-		todoTask.TaskData.Description = taskData
-	case "delete":
-		todoTask.TaskData.DeletedAt = taskData
-	case "complete":
-		todoTask.TaskData.CompletedAt = taskData
+		res, err := createTodoTask(ctx, title, desc, sort)
+		if err != nil {
+			fmt.Printf("create todo task failed: %v\n", err)
+			return
+		}
+		fmt.Printf("create todo task success: %v\n", res)
+		return
 	default:
-		fmt.Printf("task_type: %s, task_id: %d, task_data: %s\n", taskType, taskId, taskData)
+		fmt.Printf("task_type: %s, task_id: %d, title: %s, desc: %s, sort: %d\n", taskType, taskId, title, desc, sort)
 	}
 
 }
 
-type TodoTask struct {
-	TaskType string        `json:"task_type"`
-	TaskId   int64         `json:"task_id"`
-	TaskData *TodoTaskData `json:"task_data"`
+type TodoTaskRequest struct {
+	TaskType     string    `json:"task_type"`
+	TaskId       int64     `json:"task_id"`
+	TaskData     *TaskData `json:"task_data"`
+	TaskDataJson string    `json:"task_data_json"`
 }
 
-type TodoTaskData struct {
+type TaskData struct {
 	Title       string `json:"title"`
-	Description string `json:"description"`
-	Status      string `json:"status"`
+	Desc        string `json:"desc"`
+	Sort        int64  `json:"sort"`   // 数字越大越靠前
+	Status      int    `json:"status"` // 0已删除 1正常 2已完成 3已过期
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
 	DeletedAt   string `json:"deleted_at"`
 	CompletedAt string `json:"completed_at"`
 }
 
-func (t *TodoTask) GetTaskKey(ctx context.Context) string {
-	return fmt.Sprintf("todo:%s:%d", t.TaskType, t.TaskId)
+const (
+	statusDeleted   = 0
+	statusNormal    = 1
+	statusCompleted = 2
+	statusExpired   = 3
+)
+
+func getTodoTaskKey(ctx context.Context) string {
+	return "todo:task:map"
 }
 
-func (t *TodoTask) GetTaskData(ctx context.Context) *TodoTaskData {
-	taskKey := t.GetTaskKey(ctx)
-	taskDataJson, _ := webcache.RedisClient.Get(ctx, taskKey).Result()
-
-	taskData := &TodoTaskData{}
-	json.Unmarshal([]byte(taskDataJson), taskData)
-	return taskData
+// 生成任务id
+func generateTaskId(ctx context.Context) int64 {
+	return cast.ToInt64(time.Now().Format("20060102150405"))
 }
 
-func (t *TodoTask) SetTaskData(ctx context.Context, taskData *TodoTaskData) {
-	taskKey := t.GetTaskKey(ctx)
+// 创建任务
+func createTodoTask(ctx context.Context, title, desc string, sort int64) (bool, error) {
+	if title == "" {
+		return false, fmt.Errorf("title is empty")
+	}
+	if desc == "" {
+		return false, fmt.Errorf("desc is empty")
+	}
+
+	// 生成任务id
+	taskId := generateTaskId(ctx)
+
+	taskData := &TaskData{
+		Title:     title,
+		Desc:      desc,
+		Sort:      sort,
+		Status:    statusNormal,
+		CreatedAt: time.Now().Format("2006-01-02 15:04:05"),
+		UpdatedAt: time.Now().Format("2006-01-02 15:04:05"),
+	}
 	taskDataJson, _ := json.Marshal(taskData)
-	webcache.RedisClient.Set(ctx, taskKey, string(taskDataJson), 0)
+
+	// 更新redis(hset)
+	res, err := webcache.RedisClient.HSet(ctx, getTodoTaskKey(ctx), taskId, string(taskDataJson)).Result()
+	return res == 1, err
 }
 
-func (t *TodoTask) DeleteTaskData(ctx context.Context) {
-	taskKey := t.GetTaskKey(ctx)
-	webcache.RedisClient.Del(ctx, taskKey)
+// 获取所有任务
+func getTodoTaskMap(ctx context.Context) (map[int64]TaskData, error) {
+	taskKey := getTodoTaskKey(ctx)
+	taskDataJson, err := webcache.RedisClient.HGetAll(ctx, taskKey).Result()
+	taskMap := make(map[int64]TaskData)
+	for taskIdStr, taskDataJson := range taskDataJson {
+		taskId := cast.ToInt64(taskIdStr)
+		taskData := TaskData{}
+		json.Unmarshal([]byte(taskDataJson), &taskData)
+		taskMap[taskId] = taskData
+	}
+	return taskMap, err
+}
+
+// 获取任务详情
+func getTodoTask(ctx context.Context, taskId int64) (*TaskData, error) {
+	if taskId == 0 {
+		return nil, fmt.Errorf("task_id is empty")
+	}
+	taskMap, err := getTodoTaskMap(ctx)
+	fmt.Printf("task_map: %v\n", taskMap)
+	if err != nil {
+		return nil, err
+	}
+	taskData := taskMap[taskId]
+	return &taskData, nil
 }
