@@ -4,33 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"sync"
 	"time"
 
+	"github.com/armylong/trae-llm-testing-dogfood-2-553/internal/common/webcache"
 	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 )
 
-// 任务存储文件路径
-const taskStoreFile = ".todo_tasks.json"
-
-// 内存存储，用于演示功能（实际生产环境应使用Redis）
-var (
-	memoryTaskStore = make(map[int64]string)
-	memoryStoreMux  sync.RWMutex
-	storeOnce       sync.Once
-)
-
 func TodoHandler(cmd *cobra.Command, args []string) {
 	ctx := cmd.Context()
-
-	// 加载已有任务数据
-	if err := loadTasksFromFile(); err != nil {
-		fmt.Printf("加载任务数据失败: %v\n", err)
-		return
-	}
 
 	taskType := ""
 	if len(args) > 0 {
@@ -47,8 +29,6 @@ func TodoHandler(cmd *cobra.Command, args []string) {
 		fmt.Println("可用命令: get, create, sort, complete, expire")
 		return
 	}
-
-	var saveNeeded bool
 
 	switch taskType {
 	case "get":
@@ -70,7 +50,7 @@ func TodoHandler(cmd *cobra.Command, args []string) {
 		} else {
 			fmt.Println("任务已存在，更新完成")
 		}
-		saveNeeded = true
+		return
 	case "sort":
 		if taskId == 0 {
 			fmt.Println("错误: sort 命令需要指定 task_id")
@@ -82,7 +62,7 @@ func TodoHandler(cmd *cobra.Command, args []string) {
 			return
 		}
 		fmt.Printf("✓ 任务 %d 排序值已更新为 %d\n", taskId, sort)
-		saveNeeded = true
+		return
 	case "complete":
 		if taskId == 0 {
 			fmt.Println("错误: complete 命令需要指定 task_id")
@@ -94,7 +74,7 @@ func TodoHandler(cmd *cobra.Command, args []string) {
 			return
 		}
 		fmt.Printf("✓ 任务 %d 已标记为完成\n", taskId)
-		saveNeeded = true
+		return
 	case "expire":
 		count, err := expireTodoTasks(ctx)
 		if err != nil {
@@ -106,19 +86,12 @@ func TodoHandler(cmd *cobra.Command, args []string) {
 		} else {
 			fmt.Println("✓ 未发现过期任务")
 		}
-		saveNeeded = count > 0
+		return
 	default:
 		fmt.Printf("未知命令: %s\n", taskType)
 		fmt.Println("可用命令: get, create, sort, complete, expire")
-		return
 	}
 
-	// 保存任务数据
-	if saveNeeded {
-		if err := saveTasksToFile(); err != nil {
-			fmt.Printf("保存任务数据失败: %v\n", err)
-		}
-	}
 }
 
 type TodoTaskRequest struct {
@@ -146,6 +119,10 @@ const (
 	statusCompleted = 2
 	statusExpired   = 3
 )
+
+func getTodoTaskKey(ctx context.Context) string {
+	return "todo:task:map"
+}
 
 // 生成任务id
 func generateTaskId(ctx context.Context) int64 {
@@ -186,22 +163,20 @@ func createTodoTask(ctx context.Context, title, desc string, sort int64, expireA
 		return false, fmt.Errorf("json marshal error: %v", err)
 	}
 
-	// 更新内存存储
-	memoryStoreMux.Lock()
-	defer memoryStoreMux.Unlock()
-
-	_, exists := memoryTaskStore[taskId]
-	memoryTaskStore[taskId] = string(taskDataJson)
-	return !exists, nil
+	// 更新redis(hset)
+	res, err := webcache.RedisClient.HSet(ctx, getTodoTaskKey(ctx), taskId, string(taskDataJson)).Result()
+	return res == 1, err
 }
 
 // 获取所有任务
 func getTodoTaskMap(ctx context.Context) (map[int64]TaskData, error) {
-	memoryStoreMux.RLock()
-	defer memoryStoreMux.RUnlock()
-
+	taskKey := getTodoTaskKey(ctx)
+	taskDataJson, err := webcache.RedisClient.HGetAll(ctx, taskKey).Result()
+	if err != nil {
+		return nil, err
+	}
 	taskMap := make(map[int64]TaskData)
-	for taskIdStr, taskDataJson := range memoryTaskStore {
+	for taskIdStr, taskDataJson := range taskDataJson {
 		taskId := cast.ToInt64(taskIdStr)
 		taskData := TaskData{}
 		if err := json.Unmarshal([]byte(taskDataJson), &taskData); err != nil {
@@ -248,11 +223,8 @@ func updateTaskSort(ctx context.Context, taskId int64, sort int64) error {
 		return fmt.Errorf("json marshal error: %v", err)
 	}
 
-	memoryStoreMux.Lock()
-	defer memoryStoreMux.Unlock()
-
-	memoryTaskStore[taskId] = string(taskDataJson)
-	return nil
+	_, err = webcache.RedisClient.HSet(ctx, getTodoTaskKey(ctx), taskId, string(taskDataJson)).Result()
+	return err
 }
 
 // 标记任务完成
@@ -284,11 +256,8 @@ func completeTodoTask(ctx context.Context, taskId int64) error {
 		return fmt.Errorf("json marshal error: %v", err)
 	}
 
-	memoryStoreMux.Lock()
-	defer memoryStoreMux.Unlock()
-
-	memoryTaskStore[taskId] = string(taskDataJson)
-	return nil
+	_, err = webcache.RedisClient.HSet(ctx, getTodoTaskKey(ctx), taskId, string(taskDataJson)).Result()
+	return err
 }
 
 // 检测并标记过期任务
@@ -300,9 +269,6 @@ func expireTodoTasks(ctx context.Context) (int, error) {
 
 	now := time.Now()
 	expireCount := 0
-
-	memoryStoreMux.Lock()
-	defer memoryStoreMux.Unlock()
 
 	for taskId, taskData := range taskMap {
 		// 只检查正常状态的任务
@@ -331,8 +297,10 @@ func expireTodoTasks(ctx context.Context) (int, error) {
 				continue
 			}
 
-			memoryTaskStore[taskId] = string(taskDataJson)
-			expireCount++
+			_, err = webcache.RedisClient.HSet(ctx, getTodoTaskKey(ctx), taskId, string(taskDataJson)).Result()
+			if err == nil {
+				expireCount++
+			}
 		}
 	}
 
@@ -372,47 +340,4 @@ func printTask(taskId int64, taskData *TaskData) {
 		fmt.Printf("完成时间:   %s\n", taskData.CompletedAt)
 	}
 	fmt.Println("========================================")
-}
-
-// 从文件加载任务数据
-func loadTasksFromFile() error {
-	memoryStoreMux.Lock()
-	defer memoryStoreMux.Unlock()
-
-	// 获取当前工作目录
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-
-	filePath := filepath.Join(cwd, taskStoreFile)
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-
-	return json.Unmarshal(data, &memoryTaskStore)
-}
-
-// 保存任务数据到文件
-func saveTasksToFile() error {
-	memoryStoreMux.RLock()
-	defer memoryStoreMux.RUnlock()
-
-	// 获取当前工作目录
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-
-	filePath := filepath.Join(cwd, taskStoreFile)
-	data, err := json.MarshalIndent(memoryTaskStore, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	return os.WriteFile(filePath, data, 0644)
 }
